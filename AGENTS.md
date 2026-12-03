@@ -31,8 +31,8 @@ All four must pass locally before you push, and CI runs the same four on every p
 - **Vitest** covers the pure domain rules in `src/domain/*.test.ts`: prefix label-code matching,
   `compareSides`, `memberPairFromLabelScan` refusing to fill a missing label code, payload
   parsing (printed roll, legacy `LBL|`, stray `REF|`, unsupported versions, badges), the
-  expiration-date and GTIN heuristics, split runs, the no-QR audit suffix, and who may open
- Admin (`access.ts`). Tests sit next to
+  expiration-date and GTIN heuristics, split runs, the no-QR audit suffix, who may open
+ Admin (`access.ts`), and admin recovery codes (`recovery.ts`). Tests sit next to
   the file they cover. **Any change to a rule in `src/domain` comes with a test.**
 - **It does not cover** the `useVerification` hook (run order, the badge sign-off, the single
   writer), React components, the stores, or anything that needs the Tauri runtime. Those are
@@ -171,16 +171,40 @@ checked in [App.tsx](src/App.tsx) and again inside [AdminModal.tsx](src/componen
 - An unknown badge at the gate gets "ask an admin to badge in and enroll you" — no button into
   Admin.
 
+### Lost badge: per-admin recovery codes
+
+The only way in without a badge. Each admin has their own one-time code
+([recovery.ts](src/domain/recovery.ts), [adminRecovery.ts](src/data/adminRecovery.ts)):
+
+- A code is issued — and shown **once** — whenever someone becomes an admin (first-run
+  enrollment, enrolled as admin, or promoted), and on **New recovery code** in People. Issuing
+  replaces any earlier code for that admin. Demoting or removing an admin deletes theirs.
+- Only a salted SHA-256 hash is stored, in the store settings under `lvs-admin-recovery`, keyed
+  by operator id. Codes are not in the roster file; each station issues its own.
+- At the gate, "Admin lost their badge?" → pick your name → type the code. A match **spends the
+  code** (it is removed before sign-in) and starts a `signInMethod: 'recovery'` session that
+  opens Admin on People. Five wrong codes pause recovery for a minute. Every issue, use and wrong
+  guess writes an `admin_recovery` audit event.
+- The recovering admin then uses **Replace badge…** (`store.updateOperatorBadge`), which keeps
+  their operator `id` so their audit history stays attached and writes `badge_replaced`, and
+  issues themselves a new code.
+- A recovery session can open Admin but cannot sign off an order: `confirmOrderWithBadge` still
+  wants the signed-in person's own badge.
+
+On first run, refreshing the roster after the first enrollment would close Admin (nobody is
+signed in any more), so the People tab holds the refresh until "I wrote it down" — or until
+Admin closes — so the code is never lost to a re-render.
+
 ### Mismatch attribution when nobody badged in
 
 `signInMethod` ([SessionContext.tsx](src/session/SessionContext.tsx)) records how the session
-started. A mismatch logged during a session that is not badge-proven gets an
-`UNPROVEN_SUFFIX` appended to its audit detail. When that same person later badges out an order
-within `ATTRIBUTION_WINDOW_MS` (2 minutes), a `badge_attribution` event is written naming the
-earlier mismatches — evidence that the person named on them really was at the station. Audit
-rows are append-only, so this adds a note rather than rewriting history. With badge-only sign-in
-nothing currently starts unproven; the machinery stays because older audit rows carry the
-suffix.
+started. A mismatch logged during a recovery-code session gets
+`[recovery-code sign-in — identity not badge-proven]` appended to its audit detail (older
+databases also hold `[profile sign-in — …]` rows from before sign-in was badge-only). When that
+same person later badges out an order within `ATTRIBUTION_WINDOW_MS` (2 minutes), a
+`badge_attribution` event is written naming the earlier mismatches — evidence that the person
+named on them really was at the station. Audit rows are append-only, so this adds a note rather
+than rewriting history.
 
 ## Known gaps — documented, not a fix list
 

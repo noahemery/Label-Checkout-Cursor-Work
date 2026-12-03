@@ -226,7 +226,11 @@ export default function App() {
       </main>
 
       {!session.operator && !adminOpen && (
-        <BadgeGate notice={gateNotice} onOpenAdmin={() => setAdminOpen(true)} />
+        <BadgeGate
+          notice={gateNotice}
+          onOpenAdmin={() => setAdminOpen(true)}
+          onRecovered={(operatorId) => setAdminOpenFor(operatorId)}
+        />
       )}
 
       {verification.recheckPrompt && (

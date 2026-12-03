@@ -11,6 +11,8 @@ import type { ReactNode } from 'react';
 import { playError, playSignOut, playSuccess } from '../audio/sounds';
 import { useSettings } from '../config/SettingsContext';
 import { useAppData } from '../data/AppDataContext';
+import { spendRecoveryCode } from '../data/adminRecovery';
+import { RECOVERY_LOCKOUT_MS, RECOVERY_MAX_ATTEMPTS } from '../domain/recovery';
 import type { Operator, UserRole } from '../domain/types';
 
 /**
@@ -23,9 +25,13 @@ export type BadgeResult = 'signed_in' | 'signed_out' | 'unknown';
 
 /**
  * How the current session was started. A badge tap proves who is standing
- * there. There is no profile-list sign-in: every session starts with a badge.
+ * there. `recovery` is an admin who lost their badge and typed their one-time
+ * recovery code — it opens Admin, but it is not badge-proven, so anything
+ * recorded during it is attributed rather than proven.
  */
-export type SignInMethod = 'badge';
+export type SignInMethod = 'badge' | 'recovery';
+
+export type RecoveryResult = 'ok' | 'wrong' | 'no_code' | 'not_admin' | 'locked';
 
 function effectiveRole(op: Operator): UserRole {
   return op.role ?? 'operator';
@@ -54,6 +60,8 @@ interface SessionContextValue {
   unknownBadge: string | null;
   handleBadge: (badgeId: string) => Promise<BadgeResult>;
   reportUnknownBadge: (badgeId: string) => void;
+  /** Lost-badge route: sign an admin in with their recovery code, spending it. */
+  signInWithRecovery: (operatorId: string, code: string) => Promise<RecoveryResult>;
   signOut: () => Promise<void>;
   clearUnknownBadge: () => void;
   /** Reset the idle sign-out timer (called on scans and UI activity). */
@@ -170,7 +178,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         operatorId: found.id,
         operatorName: found.name,
         batchNumber: null,
-        detail: `Signed in via badge (${userRole} profile)`,
+        detail:
+          via === 'badge'
+            ? `Signed in via badge (${userRole} profile)`
+            : `Signed in with a recovery code (${userRole} profile) — badge not used`,
       });
     },
     [operator, logAudit, settings.soundEnabled],
@@ -195,6 +206,54 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [store, operator, signOut, signInUser, settings.signOutSoundEnabled],
   );
 
+  const recoveryFailsRef = useRef<{ count: number; lockedUntil: number }>({
+    count: 0,
+    lockedUntil: 0,
+  });
+
+  const signInWithRecovery = useCallback(
+    async (operatorId: string, code: string): Promise<RecoveryResult> => {
+      const fails = recoveryFailsRef.current;
+      if (Date.now() < fails.lockedUntil) return 'locked';
+
+      const operators = await store.getOperators();
+      const found = operators.find((op) => op.id === operatorId);
+      if (!found || effectiveRole(found) !== 'admin') return 'not_admin';
+
+      const outcome = await spendRecoveryCode(store, found.id, code);
+      if (outcome !== 'ok') {
+        if (outcome === 'wrong') {
+          fails.count += 1;
+          if (fails.count >= RECOVERY_MAX_ATTEMPTS) {
+            fails.count = 0;
+            fails.lockedUntil = Date.now() + RECOVERY_LOCKOUT_MS;
+          }
+          await logAudit({
+            type: 'admin_recovery',
+            operatorId: found.id,
+            operatorName: found.name,
+            batchNumber: null,
+            detail: `Wrong recovery code entered for ${found.name}`,
+          });
+        }
+        if (settings.soundEnabled) playError();
+        return outcome;
+      }
+
+      fails.count = 0;
+      await logAudit({
+        type: 'admin_recovery',
+        operatorId: found.id,
+        operatorName: found.name,
+        batchNumber: null,
+        detail: `${found.name} used their recovery code to sign in without a badge; the code is now spent`,
+      });
+      await signInUser(found, 'recovery');
+      return 'ok';
+    },
+    [store, logAudit, signInUser, settings.soundEnabled],
+  );
+
   const clearUnknownBadge = useCallback(() => setUnknownBadge(null), []);
 
   const markBadgeProven = useCallback(() => setSignInMethod('badge'), []);
@@ -212,6 +271,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       unknownBadge,
       handleBadge,
       reportUnknownBadge,
+      signInWithRecovery,
       signOut,
       clearUnknownBadge,
       touchSession,
@@ -227,6 +287,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       unknownBadge,
       handleBadge,
       reportUnknownBadge,
+      signInWithRecovery,
       signOut,
       clearUnknownBadge,
       touchSession,

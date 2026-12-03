@@ -524,6 +524,34 @@ export class SqliteStore implements DataStore {
     return toOperator(rows[0]);
   }
 
+  async updateOperatorBadge(operatorId: string, badgeId: string): Promise<Operator> {
+    const badgeIdNorm = normalizeId(badgeId);
+    if (!badgeIdNorm) throw new Error('Enter or tap the new badge first.');
+    const existing = await this.getOperatorByBadge(badgeIdNorm);
+    if (existing && existing.id !== operatorId) {
+      throw new Error(`Badge already enrolled to ${existing.name}`);
+    }
+    try {
+      await this.db.execute(`UPDATE operators SET badge_id_norm = $1 WHERE id = $2`, [
+        badgeIdNorm,
+        operatorId,
+      ]);
+    } catch (err) {
+      // The unique index is the real guard — the check above only improves the message.
+      const again = await this.getOperatorByBadge(badgeIdNorm);
+      if (again && again.id !== operatorId) {
+        throw new Error(`Badge already enrolled to ${again.name}`, { cause: err });
+      }
+      throw err;
+    }
+    const rows = await this.db.select<OperatorRow[]>(
+      `SELECT id, badge_id_norm, name, role, created_at FROM operators WHERE id = $1`,
+      [operatorId],
+    );
+    if (!rows[0]) throw new Error(`User ${operatorId} not found`);
+    return toOperator(rows[0]);
+  }
+
   async removeOperator(operatorId: string): Promise<void> {
     await this.db.execute(`DELETE FROM operators WHERE id = $1`, [operatorId]);
   }

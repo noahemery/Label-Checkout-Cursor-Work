@@ -363,6 +363,21 @@ export class IndexedDbStore implements DataStore {
     return next;
   }
 
+  async updateOperatorBadge(operatorId: string, badgeId: string): Promise<Operator> {
+    const badgeIdNorm = normalizeId(badgeId);
+    if (!badgeIdNorm) throw new Error('Enter or tap the new badge first.');
+    const existing = await this.getOperatorByBadge(badgeIdNorm);
+    if (existing && existing.id !== operatorId) {
+      throw new Error(`Badge already enrolled to ${existing.name}`);
+    }
+    const db = await this.dbPromise;
+    const operator = await db.get('operators', operatorId);
+    if (!operator) throw new Error(`User ${operatorId} not found`);
+    const next = { ...operator, badgeIdNorm, role: operator.role ?? 'operator' };
+    await db.put('operators', next);
+    return next;
+  }
+
   async removeOperator(operatorId: string): Promise<void> {
     const db = await this.dbPromise;
     await db.delete('operators', operatorId);
