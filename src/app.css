@@ -2402,6 +2402,52 @@ body {
   color: var(--dim);
 }
 
+.profile-row-selected {
+  border-color: var(--amber);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.recovery-code-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  font-size: 0.9rem;
+  color: var(--dim);
+}
+
+.recovery-code-input {
+  font: inherit;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1.3rem;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--line-bright);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+
+.recovery-code-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.9rem 1rem;
+  border: 2px solid var(--amber);
+  border-radius: 10px;
+  margin: 0.75rem 0;
+}
+
+.recovery-code-value {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1.8rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  user-select: all;
+}
+
 /* ---- Batch queue ------------------------------------------------------ */
 
 .queue {
