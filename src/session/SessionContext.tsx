@@ -23,10 +23,9 @@ export type BadgeResult = 'signed_in' | 'signed_out' | 'unknown';
 
 /**
  * How the current session was started. A badge tap proves who is standing
- * there; picking a profile off the list does not, so anything recorded during
- * a `manual` session is attributed but not proven.
+ * there. There is no profile-list sign-in: every session starts with a badge.
  */
-export type SignInMethod = 'badge' | 'manual';
+export type SignInMethod = 'badge';
 
 function effectiveRole(op: Operator): UserRole {
   return op.role ?? 'operator';
@@ -55,7 +54,6 @@ interface SessionContextValue {
   unknownBadge: string | null;
   handleBadge: (badgeId: string) => Promise<BadgeResult>;
   reportUnknownBadge: (badgeId: string) => void;
-  signInManual: (operator: Operator) => Promise<void>;
   signOut: () => Promise<void>;
   clearUnknownBadge: () => void;
   /** Reset the idle sign-out timer (called on scans and UI activity). */
@@ -149,7 +147,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const signInUser = useCallback(
-    async (found: Operator, via: 'badge' | 'manual') => {
+    async (found: Operator, via: SignInMethod) => {
       setUnknownBadge(null);
       const userRole = effectiveRole(found);
 
@@ -172,10 +170,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         operatorId: found.id,
         operatorName: found.name,
         batchNumber: null,
-        detail:
-          via === 'badge'
-            ? `Signed in via badge (${userRole} profile)`
-            : `Manual sign-in (${userRole} profile) — demo/testing`,
+        detail: `Signed in via badge (${userRole} profile)`,
       });
     },
     [operator, logAudit, settings.soundEnabled],
@@ -200,13 +195,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [store, operator, signOut, signInUser, settings.signOutSoundEnabled],
   );
 
-  const signInManual = useCallback(
-    async (found: Operator) => {
-      await signInUser(found, 'manual');
-    },
-    [signInUser],
-  );
-
   const clearUnknownBadge = useCallback(() => setUnknownBadge(null), []);
 
   const markBadgeProven = useCallback(() => setSignInMethod('badge'), []);
@@ -224,7 +212,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       unknownBadge,
       handleBadge,
       reportUnknownBadge,
-      signInManual,
       signOut,
       clearUnknownBadge,
       touchSession,
@@ -240,7 +227,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       unknownBadge,
       handleBadge,
       reportUnknownBadge,
-      signInManual,
       signOut,
       clearUnknownBadge,
       touchSession,

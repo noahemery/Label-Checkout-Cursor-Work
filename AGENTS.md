@@ -31,7 +31,8 @@ All four must pass locally before you push, and CI runs the same four on every p
 - **Vitest** covers the pure domain rules in `src/domain/*.test.ts`: prefix label-code matching,
   `compareSides`, `memberPairFromLabelScan` refusing to fill a missing label code, payload
   parsing (printed roll, legacy `LBL|`, stray `REF|`, unsupported versions, badges), the
-  expiration-date and GTIN heuristics, split runs, and the no-QR audit suffix. Tests sit next to
+  expiration-date and GTIN heuristics, split runs, the no-QR audit suffix, and who may open
+ Admin (`access.ts`). Tests sit next to
   the file they cover. **Any change to a rule in `src/domain` comes with a test.**
 - **It does not cover** the `useVerification` hook (run order, the badge sign-off, the single
   writer), React components, the stores, or anything that needs the Tauri runtime. Those are
@@ -152,15 +153,34 @@ Corollary: `normalizeId` ([normalize.ts:5-7](src/domain/normalize.ts#L5-L7)) str
 non-alphanumerics and uppercases, so `US0.18.V2` ≡ `US0.18  V2` ≡ `us018v2`. Matching is lenient
 about punctuation, exact about character sequence.  All batch lookups index `batchNumberNorm`.
 
+### Who can sign in, and who can enroll
+
+**Every session starts with a badge.** There is no profile-list sign-in; it was removed because
+picking an admin's name off a list handed out full admin rights without a card.
+
+**Only a signed-in admin can open Admin**, and Admin is the only place anyone is enrolled — so
+operators cannot create accounts. `canOpenAdmin` ([access.ts](src/domain/access.ts)) is the rule,
+checked in [App.tsx](src/App.tsx) and again inside [AdminModal.tsx](src/components/AdminModal.tsx):
+
+- **First run** is the one unauthenticated route: with nobody enrolled, the gate offers "Open
+  Admin to enroll the first admin", Admin shows only the People tab, and that first enrollment
+  is forced to the admin role.
+- **The station can never reach "people enrolled, no admin".** `wouldRemoveLastAdmin` blocks
+  demoting or removing the only admin, and `adminCountAfterRosterImport` refuses a roster file
+  that would demote the last one. People shows a warning while only one admin is enrolled.
+- An unknown badge at the gate gets "ask an admin to badge in and enroll you" — no button into
+  Admin.
+
 ### Mismatch attribution when nobody badged in
 
-A session can start two ways: a badge tap at the gate, or picking a profile off the dropdown.
-`signInMethod` ([SessionContext.tsx](src/session/SessionContext.tsx)) records which. A mismatch
-logged during a profile-only session gets `[profile sign-in — identity not badge-proven]`
-appended to its audit detail. When that same profile later badges out an order within
-`ATTRIBUTION_WINDOW_MS` (2 minutes), a `badge_attribution` event is written naming the earlier
-mismatches — evidence that the person named on them really was at the station. Audit rows are
-append-only, so this adds a note rather than rewriting history.
+`signInMethod` ([SessionContext.tsx](src/session/SessionContext.tsx)) records how the session
+started. A mismatch logged during a session that is not badge-proven gets an
+`UNPROVEN_SUFFIX` appended to its audit detail. When that same person later badges out an order
+within `ATTRIBUTION_WINDOW_MS` (2 minutes), a `badge_attribution` event is written naming the
+earlier mismatches — evidence that the person named on them really was at the station. Audit
+rows are append-only, so this adds a note rather than rewriting history. With badge-only sign-in
+nothing currently starts unproven; the machinery stays because older audit rows carry the
+suffix.
 
 ## Known gaps — documented, not a fix list
 
@@ -178,12 +198,6 @@ append-only, so this adds a note rather than rewriting history.
   The D365 panel is the only CSV import UI. A saved column layout goes straight to preview;
   mapping is the fallback when that layout does not fit the file.
   Admin no longer has a separate file picker.
-- **[AdminModal.tsx](src/components/AdminModal.tsx) is not gated on `isAdmin`.** Anyone can open
-  it from the badge gate while signed out via "Enroll badge (supervisor)" or "Open Admin to
-  enroll", reaching batch deletion, enrollment, role promotion and settings. Left open
-  deliberately during development — first-run needs some way to enroll the first admin. Intended
-  end state is requiring a badge for everyone, with a bootstrap exception only when zero users
-  are enrolled.
 - Vite is pinned to `127.0.0.1:5173` (`strictPort`) so the Tauri `devUrl` and
   `Start Label Verification.bat` stay aligned. If 5173 is taken, the desktop app
   fails to start rather than silently using another port.
@@ -413,7 +427,9 @@ Vitest covers the domain rules, not the checkout flow itself. Floor-style testin
 control flow:
 
 1. Import a D365 CSV (sample: **Load sample export** in the D365 panel, or choose your own file).
-2. Enroll a badge in Admin; sign in.
+2. On a fresh database, open Admin from the gate and enroll yourself as the first admin, then
+ badge in (in a browser, type the badge number into the wedge input and press Enter). Enroll
+ any operators from Admin while signed in as that admin.
 3. Find the order with the **search bar** above the batch log, then click it — that opens it.
 4. For each member, scan a synthetic printed-label QR from **Test labels** (Admin or D365 panel;
  admin-only, hidden in operator preview), paste `batch|item|product|labelCode|YYYY-MM-DD` into
