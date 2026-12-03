@@ -99,16 +99,17 @@ const NOT_IN_RUN_MSG = 'This batch is NOT in today\u2019s print run — you can\
 /**
  * How far back a badge tap reaches when corroborating who was at the station.
  *
- * A session started by picking a profile off the list names someone without
- * proving it. When that same profile badges out an order a minute or two
+ * A session started with a recovery code names someone without proving it
+ * (older databases also hold profile-list sessions, from before sign-in was
+ * badge-only). When that same person badges out an order a minute or two
  * later, the badge is real evidence that the person named on the earlier
  * events was in fact standing there. Anything older than this is a different
  * stretch of the shift and gets no such benefit of the doubt.
  */
 const ATTRIBUTION_WINDOW_MS = 2 * 60 * 1000;
 
-/** Marks a mismatch whose operator was named by a profile pick, not a badge. */
-const UNPROVEN_SUFFIX = ' [profile sign-in — identity not badge-proven]';
+/** Marks a mismatch whose operator was named by a recovery code, not a badge. */
+const UNPROVEN_SUFFIX = ' [recovery-code sign-in — identity not badge-proven]';
 
 function familyForBatch(batch: Batch, all: Batch[]): BatchFamilyGroup {
   const groups = groupBatchesIntoFamilies(all);
@@ -165,9 +166,9 @@ interface UseVerificationResult {
 }
 
 export interface VerificationSessionHooks {
-  /** True when the signed-in operator badged in rather than picking a profile. */
+  /** True when the signed-in operator badged in rather than using a recovery code. */
   badgeProven: boolean;
-  /** Called when a badge tap proves a session that began as a profile pick. */
+  /** Called when a badge tap proves a session that began with a recovery code. */
   onBadgeProven?: () => void;
 }
 
@@ -742,8 +743,8 @@ export function useVerification(
    *
    * The badge must belong to whoever is signed in: the person who did the
    * scanning is the person who signs for it. Tapping also proves a session
-   * that was started by picking a profile off the list, which is what
-   * `onBadgeProven` records.
+   * that was started with a recovery code, which is what `onBadgeProven`
+   * records.
    *
    * Matched members are written verified. Mismatched members are written
    * flagged so a supervisor sees them, and are never counted as checked out.
@@ -781,7 +782,7 @@ export function useVerification(
       }
 
       // The badge just proved who is at the station, even if the session began
-      // as a profile pick — and that evidence reaches backwards a little way.
+      // with a recovery code — and that evidence reaches backwards a little way.
       const wasProven = sessionRef.current.badgeProven;
       sessionRef.current.onBadgeProven?.();
       if (!wasProven) await corroborateRecentEvents(confirmer, fam.parentBatchNumber);

@@ -21,6 +21,8 @@ const TYPE_META: Record<AuditType, { label: string; tone: string }> = {
   sign_out: { label: 'Sign out', tone: 'neutral' },
   enroll: { label: 'Badge enrolled', tone: 'neutral' },
   operator_removed: { label: 'Operator removed', tone: 'warn' },
+  admin_recovery: { label: 'Admin recovery', tone: 'warn' },
+  badge_replaced: { label: 'Badge replaced', tone: 'warn' },
   batch_add: { label: 'Batch added', tone: 'neutral' },
   batch_delete: { label: 'Batch deleted', tone: 'warn' },
   csv_import: { label: 'CSV import', tone: 'neutral' },
@@ -43,7 +45,7 @@ const FILTERS: { id: FilterId; label: string; types: AuditType[] | null }[] = [
   {
     id: 'sessions',
     label: 'Sessions',
-    types: ['sign_in', 'sign_out', 'enroll', 'operator_removed'],
+    types: ['sign_in', 'sign_out', 'enroll', 'operator_removed', 'admin_recovery', 'badge_replaced'],
   },
   {
     id: 'checkouts',

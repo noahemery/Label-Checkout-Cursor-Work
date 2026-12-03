@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useSettings } from '../config/SettingsContext';
 import {
@@ -24,6 +24,7 @@ import {
 } from '../data/backup';
 import { DB_MIGRATED_KEY, parseDbMigration, type DbMigrationRecord } from '../data/dataLocation';
 import { DROP_FOLDER_KEY, FolderSource } from '../data/dropFolder';
+import { clearRecoveryCode, issueRecoveryCode, loadRecoveryMap } from '../data/adminRecovery';
 import { downloadRoster, parseRosterFile, summarizeRosterImport } from '../data/roster';
 import { useSheetPage } from '../data/SheetPageContext';
 import { useSession } from '../session/SessionContext';
@@ -52,7 +53,7 @@ type Tab = 'batches' | 'operators' | 'settings';
 
 export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps) {
   const [tab, setTab] = useState<Tab>('batches');
-  const { unknownBadge, isAdmin, operator } = useSession();
+  const { unknownBadge, isAdmin, operator, signInMethod } = useSession();
   const { operators } = useAppData();
   const bodyRef = useRef<HTMLDivElement>(null);
   const firstRun = operators.length === 0;
@@ -60,11 +61,13 @@ export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps)
     enrolledCount: operators.length,
     role: isAdmin ? 'admin' : operator ? 'operator' : null,
   });
+  const recovering = signInMethod === 'recovery';
 
-  // If admin was opened to enroll an unknown badge, jump to that tab.
+  // Opened to enroll an unknown badge, or by an admin who got in with their
+  // recovery code and needs to replace their badge: jump to People.
   useEffect(() => {
-    if (open && unknownBadge) setTab('operators');
-  }, [open, unknownBadge]);
+    if (open && (unknownBadge || recovering)) setTab('operators');
+  }, [open, unknownBadge, recovering]);
 
   useEffect(() => {
     if (open) bodyRef.current?.scrollTo(0, 0);
@@ -356,7 +359,16 @@ function BatchesTab({ onOpenTestLabels }: { onOpenTestLabels?: () => void }) {
 
 function PeopleTab() {
   const { store, operators, refreshOperators, logAudit } = useAppData();
-  const { operator, unknownBadge, clearUnknownBadge } = useSession();
+  const { operator, unknownBadge, clearUnknownBadge, signInMethod } = useSession();
+  const [reveal, setReveal] = useState<{ name: string; code: string } | null>(null);
+  // First run: enrolling the first admin ends the bootstrap, and refreshing the
+  // roster would close Admin before their recovery code is written down.
+  const refreshAfterRevealRef = useRef(false);
+  const [codeHolders, setCodeHolders] = useState<Set<string>>(new Set());
+  const [replacing, setReplacing] = useState<{ id: string; name: string; old: string } | null>(
+    null,
+  );
+  const [newBadge, setNewBadge] = useState('');
   const [name, setName] = useState('');
   const [badgeId, setBadgeId] = useState(unknownBadge ?? '');
   const [enrollRole, setEnrollRole] = useState<'admin' | 'operator'>('operator');
@@ -417,6 +429,45 @@ function PeopleTab() {
   const firstRun = operators.length === 0;
   const roleToEnroll = firstRun ? 'admin' : enrollRole;
 
+  const reloadCodeHolders = useCallback(async () => {
+    const map = await loadRecoveryMap(store);
+    setCodeHolders(new Set(Object.keys(map)));
+  }, [store]);
+
+  useEffect(() => {
+    void loadRecoveryMap(store).then((map) => setCodeHolders(new Set(Object.keys(map))));
+  }, [store]);
+
+  // Closing Admin without pressing "I wrote it down" must still end the bootstrap.
+  useEffect(
+    () => () => {
+      if (refreshAfterRevealRef.current) void refreshOperators();
+    },
+    [refreshOperators],
+  );
+
+  /** Issue a fresh code for this admin and show it once. */
+  const giveRecoveryCode = async (id: string, who: string, why: string) => {
+    const code = await issueRecoveryCode(store, id);
+    await logAudit({
+      type: 'admin_recovery',
+      operatorId: operator?.id ?? null,
+      operatorName: operator?.name ?? null,
+      batchNumber: null,
+      detail: `Recovery code issued for ${who} (${why}); any earlier code for them no longer works`,
+    });
+    setReveal({ name: who, code });
+    await reloadCodeHolders();
+  };
+
+  const acknowledgeReveal = async () => {
+    setReveal(null);
+    if (refreshAfterRevealRef.current) {
+      refreshAfterRevealRef.current = false;
+      await refreshOperators();
+    }
+  };
+
   const enroll = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !badgeId.trim()) return;
@@ -431,7 +482,11 @@ function PeopleTab() {
           ? `Enrolled ${op.name} as the first admin (station had nobody enrolled)`
           : `Enrolled ${op.name} as ${roleToEnroll}`,
       });
-      await refreshOperators();
+      if (roleToEnroll === 'admin') {
+        await giveRecoveryCode(op.id, op.name, 'enrolled as admin');
+      }
+      if (firstRun) refreshAfterRevealRef.current = true;
+      else await refreshOperators();
       setName('');
       setBadgeId('');
       clearUnknownBadge();
@@ -441,9 +496,38 @@ function PeopleTab() {
     }
   };
 
+  const startReplace = (id: string, who: string, old: string) => {
+    setReplacing({ id, name: who, old });
+    setNewBadge('');
+    setMessage(null);
+  };
+
+  const replaceBadge = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!replacing || !newBadge.trim()) return;
+    try {
+      const updated = await store.updateOperatorBadge(replacing.id, newBadge);
+      await refreshOperators();
+      await logAudit({
+        type: 'badge_replaced',
+        operatorId: operator?.id ?? null,
+        operatorName: operator?.name ?? null,
+        batchNumber: null,
+        detail: `${replacing.name} moved from badge ${replacing.old} to badge ${updated.badgeIdNorm}; the old badge no longer signs in`,
+      });
+      setMessage(`${replacing.name} now badges in with ${updated.badgeIdNorm}.`);
+      setReplacing(null);
+      setNewBadge('');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Could not replace the badge.');
+    }
+  };
+
   const remove = async () => {
     if (!pendingRemove) return;
     await store.removeOperator(pendingRemove.id);
+    await clearRecoveryCode(store, pendingRemove.id);
+    await reloadCodeHolders();
     await refreshOperators();
     await logAudit({
       type: 'operator_removed',
@@ -468,6 +552,12 @@ function PeopleTab() {
     }
     try {
       await store.updateUserRole(userId, next);
+      if (next === 'admin') {
+        await giveRecoveryCode(userId, name, 'made an admin');
+      } else {
+        await clearRecoveryCode(store, userId);
+        await reloadCodeHolders();
+      }
       await refreshOperators();
       setMessage(`${name} is now ${next === 'admin' ? 'an admin' : 'an operator'}.`);
     } catch (err) {
@@ -489,6 +579,29 @@ function PeopleTab() {
             <span className={`role-pill role-pill-${roleLabel}`}>{roleLabel}</span>
             <span className="admin-list-main">{op.name}</span>
             <span className="admin-list-dim">badge {op.badgeIdNorm}</span>
+            {roleLabel === 'admin' && (
+              <span className={`admin-list-dim${codeHolders.has(op.id) ? '' : ' admin-hint-bad'}`}>
+                {codeHolders.has(op.id) ? 'recovery code set' : 'no recovery code'}
+              </span>
+            )}
+            {roleLabel === 'admin' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={!!pendingRemove || !!reveal}
+                onClick={() => void giveRecoveryCode(op.id, op.name, 'new code requested')}
+              >
+                New recovery code
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={!!pendingRemove}
+              onClick={() => startReplace(op.id, op.name, op.badgeIdNorm)}
+            >
+              Replace badge…
+            </button>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -517,8 +630,67 @@ function PeopleTab() {
     </div>
   );
 
+  const revealPanel = reveal && (
+    <div className="recovery-code-reveal" role="alert">
+      <strong>Recovery code for {reveal.name}</strong>
+      <span className="recovery-code-value">{reveal.code}</span>
+      <span className="admin-hint">
+        Write this down and keep it somewhere safe, away from the station. It is shown only now.
+        If {reveal.name} loses their badge, they choose &ldquo;Admin lost their badge?&rdquo; on
+        the sign-in screen and type this code. It works once.
+      </span>
+      <div className="admin-roster-actions">
+        <button type="button" className="btn btn-primary" onClick={() => void acknowledgeReveal()}>
+          I wrote it down
+        </button>
+      </div>
+    </div>
+  );
+
+  if (firstRun && reveal) {
+    return (
+      <div className="admin-section">
+        <h3>First admin enrolled</h3>
+        {revealPanel}
+        <p className="admin-hint">
+          After this, Admin closes. Tap your badge on the sign-in screen to get back in.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="admin-section">
+      {signInMethod === 'recovery' && (
+        <p className="admin-hint admin-hint-bad" role="status">
+          You signed in with your recovery code, and it is now used up. Use{' '}
+          <strong>Replace badge…</strong> on your name to move to your new badge, then{' '}
+          <strong>New recovery code</strong> to get a code for next time.
+        </p>
+      )}
+      {revealPanel}
+      {replacing && (
+        <form className="admin-form" onSubmit={(e) => void replaceBadge(e)}>
+          <label>
+            New badge for {replacing.name} (currently {replacing.old})
+            <input
+              value={newBadge}
+              onChange={(e) => setNewBadge(e.target.value)}
+              placeholder="click here, then scan the new badge"
+              autoFocus
+              required
+            />
+          </label>
+          <div className="admin-roster-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => setReplacing(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Save new badge
+            </button>
+          </div>
+        </form>
+      )}
       <h3>{firstRun ? 'Enroll the first admin' : 'Enroll a badge'}</h3>
       {firstRun ? (
         <p className="admin-hint">
