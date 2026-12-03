@@ -306,20 +306,38 @@ loudly rather than import zero operators and look like it worked.
 
 ## Getting the D365 export onto the station
 
-The AIO account has no SharePoint license, and the app does not talk to SharePoint. The PC
-that runs D365 copies a finished CSV into a folder that lives on the station. The station
-polls that local folder and imports a finished file on its own. The folder path is set under
-Admin → Settings (`lvs-drop-folder`; empty turns it off and import goes back to the file picker).
+**A SharePoint library, synced onto the station by OneDrive.** The AIO is an Intune-managed
+Assigned Access kiosk on Entra-joined devices (no on-site domain). IT signs it in automatically
+as a **licensed operator account**, and OneDrive in that session syncs a SharePoint/Teams library
+that the people who export from D365 can edit. The app does not talk to SharePoint: it polls the
+operator account's **local synced copy** of the library and imports a finished file on its own.
+The folder path is set under Admin → Settings (`lvs-drop-folder`, with **Browse…**; empty turns it
+off and import goes back to the file picker).
 
-Delivery is the window [scripts/d365-inbox/LabelStation.ps1](scripts/d365-inbox/LabelStation.ps1)
-on the D365 PC (launch it with `Start Label Station.bat`). It copies through
-[Send-D365Export.ps1](scripts/d365-inbox/Send-D365Export.ps1) to the share `\\<aio>\LabelInbox`.
-The station watches the same directory locally (`C:\LabelVerification\Inbox`). The copy writes
-`*.csv.partial` and renames to `*.csv` only after the byte count matches, and it stamps a
-unique name so a repeat save of `print-run.csv` is still a new file. The station writes
-`station-status.json` back into that folder so the window can list sheets. Hide, show, and
-remove arrive as `hide-<id>.request`, `show-<id>.request`, and `remove-<id>.request`.
-Setup and the share ACL are in [scripts/d365-inbox/DESIGN.md](scripts/d365-inbox/DESIGN.md).
+- Access is SharePoint membership. Someone joining or leaving is a change to the library's
+  members, never to the AIO.
+- OneDrive has to be allowed in the kiosk's Assigned Access configuration, and the library set
+  to **Always keep on this device**, or files arrive as placeholders the station cannot read
+  (it says so rather than hanging — see the failure modes below).
+- Use the account's full path (`C:\Users\<operator>\Alltech, Inc\<Library>\...`), not a mapped
+  drive letter.
+
+**Sending.** Whoever exports from D365 either saves the CSV straight into their own synced copy
+of the library, or runs the sender window
+[scripts/d365-inbox/LabelStation.ps1](scripts/d365-inbox/LabelStation.ps1) (launch it with
+`Start Label Station.bat`) pointed at that **local** synced folder — `Send-D365Export.ps1 -Inbox`
+takes a local path as readily as a UNC one. The copy writes `*.csv.partial` and renames to
+`*.csv` only after the byte count matches, and it stamps a unique name so a repeat save of
+`print-run.csv` is still a new file. The station writes `station-status.json` back into the
+folder so the window can list sheets; hide, show, and remove arrive as `hide-<id>.request`,
+`show-<id>.request`, and `remove-<id>.request`. All of that now travels through OneDrive sync,
+so expect a delay of seconds to a minute in each direction; the station only lists `*.csv`, and
+`SETTLE_MS` holds a file until it stops changing.
+
+**Superseded:** the earlier plan was an SMB share on the AIO (`\\<aio>\LabelInbox` over
+`C:\LabelVerification\Inbox`). It needed inbound port 445 on a kiosk and, with Entra-only
+devices, a shared local account to be rotated whenever people leave. It is not in use;
+[scripts/d365-inbox/DESIGN.md](scripts/d365-inbox/DESIGN.md) keeps it for reference.
 
 **The inbox imports by itself. The file picker does not.** Someone on the D365 PC chose the
 file by clicking Send, so the station does not ask again. A file dropped straight into the
