@@ -27,6 +27,12 @@ import { DROP_FOLDER_KEY, FolderSource } from '../data/dropFolder';
 import { downloadRoster, parseRosterFile, summarizeRosterImport } from '../data/roster';
 import { useSheetPage } from '../data/SheetPageContext';
 import { useSession } from '../session/SessionContext';
+import {
+  adminCountAfterRosterImport,
+  canOpenAdmin,
+  countAdmins,
+  wouldRemoveLastAdmin,
+} from '../domain/access';
 
 /**
  * Admin panel: batch add / CSV import, badge enrollment, and settings.
@@ -46,8 +52,14 @@ type Tab = 'batches' | 'operators' | 'settings';
 
 export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps) {
   const [tab, setTab] = useState<Tab>('batches');
-  const { unknownBadge } = useSession();
+  const { unknownBadge, isAdmin, operator } = useSession();
+  const { operators } = useAppData();
   const bodyRef = useRef<HTMLDivElement>(null);
+  const firstRun = operators.length === 0;
+  const allowed = canOpenAdmin({
+    enrolledCount: operators.length,
+    role: isAdmin ? 'admin' : operator ? 'operator' : null,
+  });
 
   // If admin was opened to enroll an unknown badge, jump to that tab.
   useEffect(() => {
@@ -58,7 +70,10 @@ export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps)
     if (open) bodyRef.current?.scrollTo(0, 0);
   }, [open, tab]);
 
-  if (!open) return null;
+  if (!open || !allowed) return null;
+
+  // First run: the only job is enrolling the first admin.
+  const shownTab: Tab = firstRun ? 'operators' : tab;
 
   return (
     <div className="modal-backdrop modal-backdrop-admin" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -70,31 +85,33 @@ export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps)
               Close
             </button>
           </div>
-          <nav className="tabs tabs-admin" aria-label="Admin sections">
-            <button
-              className={tab === 'batches' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('batches')}
-            >
-              Batches
-            </button>
-            <button
-              className={tab === 'operators' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('operators')}
-            >
-              People
-            </button>
-            <button
-              className={tab === 'settings' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('settings')}
-            >
-              Settings
-            </button>
-          </nav>
+          {!firstRun && (
+            <nav className="tabs tabs-admin" aria-label="Admin sections">
+              <button
+                className={tab === 'batches' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('batches')}
+              >
+                Batches
+              </button>
+              <button
+                className={tab === 'operators' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('operators')}
+              >
+                People
+              </button>
+              <button
+                className={tab === 'settings' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('settings')}
+              >
+                Settings
+              </button>
+            </nav>
+          )}
         </div>
         <div className="modal-body modal-body-admin" ref={bodyRef}>
-          {tab === 'batches' && <BatchesTab onOpenTestLabels={onOpenTestLabels} />}
-          {tab === 'operators' && <PeopleTab />}
-          {tab === 'settings' && <SettingsTab />}
+          {shownTab === 'batches' && <BatchesTab onOpenTestLabels={onOpenTestLabels} />}
+          {shownTab === 'operators' && <PeopleTab />}
+          {shownTab === 'settings' && <SettingsTab />}
         </div>
       </div>
     </div>
@@ -362,6 +379,13 @@ function PeopleTab() {
     setMessage(null);
     try {
       const incoming = parseRosterFile(await file.text());
+      if (adminCountAfterRosterImport(operators, incoming) === 0) {
+        setMessage(
+          'That roster would leave this station with no admin, so nothing was imported. ' +
+            'Make sure at least one admin in the file (or already here) stays an admin.',
+        );
+        return;
+      }
       const result = await store.upsertOperators(incoming);
       await refreshOperators();
       await logAudit({
@@ -388,23 +412,30 @@ function PeopleTab() {
   const admins = operators.filter((op) => (op.role ?? 'operator') === 'admin');
   const floorOps = operators.filter((op) => (op.role ?? 'operator') === 'operator');
 
+  // With nobody enrolled the first person must be an admin, or nobody could
+  // ever open Admin again to enroll the rest.
+  const firstRun = operators.length === 0;
+  const roleToEnroll = firstRun ? 'admin' : enrollRole;
+
   const enroll = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !badgeId.trim()) return;
     try {
-      const op = await store.enrollOperator(badgeId, name, enrollRole);
-      await refreshOperators();
+      const op = await store.enrollOperator(badgeId, name, roleToEnroll);
       await logAudit({
         type: 'enroll',
         operatorId: operator?.id ?? null,
         operatorName: operator?.name ?? null,
         batchNumber: null,
-        detail: `Enrolled ${op.name} as ${enrollRole}`,
+        detail: firstRun
+          ? `Enrolled ${op.name} as the first admin (station had nobody enrolled)`
+          : `Enrolled ${op.name} as ${roleToEnroll}`,
       });
+      await refreshOperators();
       setName('');
       setBadgeId('');
       clearUnknownBadge();
-      setMessage(`Enrolled ${op.name} as ${enrollRole}. They can badge in now.`);
+      setMessage(`Enrolled ${op.name} as ${roleToEnroll}. They can badge in now.`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Enrollment failed.');
     }
@@ -425,8 +456,16 @@ function PeopleTab() {
     setMessage(`Removed ${pendingRemove.name}.`);
   };
 
+  const lastAdminMessage = (who: string) =>
+    `${who} is the only admin. Make someone else an admin first, so this station always has ` +
+    'an admin who can badge in.';
+
   const toggleRole = async (userId: string, name: string, current: 'admin' | 'operator') => {
     const next = current === 'admin' ? 'operator' : 'admin';
+    if (next === 'operator' && wouldRemoveLastAdmin(operators, userId)) {
+      setMessage(lastAdminMessage(name));
+      return;
+    }
     try {
       await store.updateUserRole(userId, next);
       await refreshOperators();
@@ -462,7 +501,13 @@ function PeopleTab() {
               type="button"
               className="btn btn-ghost btn-sm admin-remove-btn"
               disabled={!!pendingRemove}
-              onClick={() => setPendingRemove({ id: op.id, name: op.name })}
+              onClick={() => {
+                if (wouldRemoveLastAdmin(operators, op.id)) {
+                  setMessage(lastAdminMessage(op.name));
+                  return;
+                }
+                setPendingRemove({ id: op.id, name: op.name });
+              }}
             >
               Remove…
             </button>
@@ -474,12 +519,20 @@ function PeopleTab() {
 
   return (
     <div className="admin-section">
-      <h3>Enroll a badge</h3>
-      <p className="admin-hint">
-        Click into the badge field, then tap the badge on the reader. Choose whether this person
-        gets the <strong>admin</strong> profile (full tools) or <strong>operator</strong> profile
-        (checkout only).
-      </p>
+      <h3>{firstRun ? 'Enroll the first admin' : 'Enroll a badge'}</h3>
+      {firstRun ? (
+        <p className="admin-hint">
+          Nobody is enrolled on this station yet. Click into the badge field, then tap your badge
+          on the reader. You will be the first <strong>admin</strong>; after this, Admin only
+          opens for an admin who badges in, and only an admin can enroll anyone else.
+        </p>
+      ) : (
+        <p className="admin-hint">
+          Click into the badge field, then tap the badge on the reader. Choose whether this person
+          gets the <strong>admin</strong> profile (full tools) or <strong>operator</strong> profile
+          (checkout only).
+        </p>
+      )}
       <form className="admin-form" onSubmit={(e) => void enroll(e)}>
         <label>
           Name *
@@ -494,27 +547,29 @@ function PeopleTab() {
             required
           />
         </label>
-        <fieldset className="admin-role-pick">
-          <legend>Profile at badge-in</legend>
-          <label className="admin-check">
-            <input
-              type="radio"
-              name="enrollRole"
-              checked={enrollRole === 'operator'}
-              onChange={() => setEnrollRole('operator')}
-            />
-            Operator — minimal checkout screen
-          </label>
-          <label className="admin-check">
-            <input
-              type="radio"
-              name="enrollRole"
-              checked={enrollRole === 'admin'}
-              onChange={() => setEnrollRole('admin')}
-            />
-            Admin — full tools + data
-          </label>
-        </fieldset>
+        {!firstRun && (
+          <fieldset className="admin-role-pick">
+            <legend>Profile at badge-in</legend>
+            <label className="admin-check">
+              <input
+                type="radio"
+                name="enrollRole"
+                checked={enrollRole === 'operator'}
+                onChange={() => setEnrollRole('operator')}
+              />
+              Operator — minimal checkout screen
+            </label>
+            <label className="admin-check">
+              <input
+                type="radio"
+                name="enrollRole"
+                checked={enrollRole === 'admin'}
+                onChange={() => setEnrollRole('admin')}
+              />
+              Admin — full tools + data
+            </label>
+          </fieldset>
+        )}
         <button className="btn btn-primary" type="submit">
           Enroll
         </button>
@@ -573,6 +628,12 @@ function PeopleTab() {
 
       <h3>Admins ({admins.length})</h3>
       <p className="admin-hint">Badge in opens the admin profile with CSV upload, activity, and settings.</p>
+      {countAdmins(operators) === 1 && (
+        <p className="admin-hint admin-hint-bad" role="status">
+          Only one admin is enrolled. If that badge is lost, nobody can open Admin. Enroll a
+          second admin.
+        </p>
+      )}
       {renderList(admins, 'No admins enrolled yet.', 'admin')}
 
       <h3>Operators ({floorOps.length})</h3>
