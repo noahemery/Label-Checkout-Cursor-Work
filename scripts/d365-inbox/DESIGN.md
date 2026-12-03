@@ -1,5 +1,15 @@
 # D365 inbox — technical design
 
+> **Superseded for the AIO kiosk (December 2026).** The AIO is now an Intune-managed kiosk on
+> Entra-joined devices, so the SMB share below (`\\<aio>\LabelInbox`) is not being set up. D365
+> exports reach the station through a **SharePoint library that OneDrive syncs** under the
+> kiosk's licensed operator account; the station watches that local synced folder. Point the
+> sender window's inbox at your own synced copy of the library (a local path) instead of a UNC
+> path. The copy, hash, `.partial`-then-rename and status/request files work the same way — they
+> just travel through OneDrive sync. See "Getting the D365 export onto the station" in
+> `AGENTS.md`. The share setup is kept below for reference and for a station that is not a
+> kiosk.
+
 The shared folder in this document is the road between the D365 PC and the AIO.
 Daily use of that road is the sender window in
 [SENDER-WINDOW.md](SENDER-WINDOW.md): the person picks a CSV, the station

@@ -1,5 +1,11 @@
 # Sender window — technical design
 
+> **For the AIO kiosk, the inbox is now a synced SharePoint library, not `\\<aio>\LabelInbox`.**
+> Set the window's inbox to your local synced copy of the library (for example
+> `C:\Users\<you>\Alltech, Inc\<Library>\D365 Exports`). Everything below still applies; the
+> paths that say `\\<aio>\LabelInbox` mean "the inbox folder", and status and request files
+> arrive with OneDrive's sync delay. See `DESIGN.md` and `AGENTS.md`.
+
 A small window on the PC that runs D365. The person chooses a CSV and sees the
 sheets already loaded on the AIO. The AIO operator does not click Review for
 that file. The two PCs meet through the Windows shared folder in DESIGN.md.
