@@ -8,11 +8,8 @@
     "core:event:default",
     "sql:default",
     "sql:allow-execute",
-<<<<<<< HEAD
+    "dialog:allow-open",
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen"
-=======
-    "dialog:allow-open"
->>>>>>> origin/main
   ]
 }
