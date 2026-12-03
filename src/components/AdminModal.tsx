@@ -1284,6 +1284,24 @@ function SettingsTab() {
           </span>
         </label>
       </div>
+
+      <h3>Window</h3>
+      <div className="admin-form">
+        <label className="admin-check">
+          <input
+            type="checkbox"
+            checked={settings.startFullscreen}
+            disabled={storeKind !== 'sqlite'}
+            onChange={(e) => updateSettings({ startFullscreen: e.target.checked })}
+          />
+          Start full-screen
+          <span className="admin-hint">
+            Opens the station full-screen with no title bar, and switches now. Press{' '}
+            <strong>F11</strong> at any time to go in or out of full-screen. Off by default —
+            turn it on once it has been tried on this station.
+          </span>
+        </label>
+      </div>
     </div>
   );
 }

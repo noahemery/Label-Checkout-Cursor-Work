@@ -28,6 +28,12 @@ export interface AppSettings {
    * returns to pending (the original behaviour).
    */
   reopenWholeFamily: boolean;
+  /**
+   * Open the desktop window full-screen (no title bar) on launch. Off by
+   * default, so a kiosk only changes once someone has tried it there. F11
+   * toggles full-screen either way.
+   */
+  startFullscreen: boolean;
 }
 
 /** Slider range for session timeout (minutes). */
@@ -60,6 +66,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cdcPort: '',
   cdcBaud: 9600,
   reopenWholeFamily: true,
+  startFullscreen: false,
 };
 
 export const SETTINGS_STORAGE_KEY = 'lvs-settings';
@@ -79,6 +86,7 @@ export function parseSettings(raw: string | null | undefined): AppSettings {
     if (merged.reopenWholeFamily !== false) {
       merged.reopenWholeFamily = true;
     }
+    merged.startFullscreen = merged.startFullscreen === true;
     // Upgrade legacy default that rejected 5-digit prox badges.
     if (merged.badgePattern === '^\\d{6,10}$') {
       merged.badgePattern = DEFAULT_SETTINGS.badgePattern;
