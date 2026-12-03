@@ -13,16 +13,20 @@ import { TestLabelsDrawer } from './components/TestLabelsDrawer';
 import { TopBar } from './components/TopBar';
 import { VerificationPanel } from './components/VerificationPanel';
 import { useSettings } from './config/SettingsContext';
+import { useAppData } from './data/AppDataContext';
 import { useSheetPage } from './data/SheetPageContext';
+import { canOpenAdmin } from './domain/access';
 import { cleanPayload } from './domain/normalize';
 import { parsePayload } from './domain/payloads';
 import type { BatchFamilyGroup } from './domain/batchFamily';
 import { findBatchByValue, looksLikeDate, looksLikeGtin, matchesProductCode } from './domain/resolve';
 import { useSession } from './session/SessionContext';
 import { useVerification } from './verification/useVerification';
+import { useFullscreenWindow } from './window/useFullscreenWindow';
 
 export default function App() {
   const { settings } = useSettings();
+  useFullscreenWindow(settings.startFullscreen);
   const { activePage, pageBatches } = useSheetPage();
   const session = useSession();
   const verification = useVerification(session.operator, pageBatches, {
@@ -30,7 +34,20 @@ export default function App() {
     onBadgeProven: session.markBadgeProven,
   });
 
-  const [adminOpen, setAdminOpen] = useState(false);
+  const { operators } = useAppData();
+  // An open request belongs to whoever was signed in when it was made, so it
+  // never carries over to the next person or survives losing permission.
+  const sessionKey = session.operator?.id ?? '';
+  const [adminOpenFor, setAdminOpenFor] = useState<string | null>(null);
+  const adminAllowed = canOpenAdmin({
+    enrolledCount: operators.length,
+    role: session.isAdmin ? 'admin' : session.operator ? 'operator' : null,
+  });
+  const adminOpen = adminOpenFor === sessionKey && adminAllowed;
+  const setAdminOpen = useCallback(
+    (open: boolean) => setAdminOpenFor(open ? sessionKey : null),
+    [sessionKey],
+  );
   const [activityOpen, setActivityOpen] = useState(false);
   const [testLabelsOpen, setTestLabelsOpen] = useState(false);
   const [gateNotice, setGateNotice] = useState<string | null>(null);
@@ -70,14 +87,14 @@ export default function App() {
   useEffect(() => {
     if (session.viewAsOperator) {
       setActivityOpen(false);
-      setAdminOpen(false);
+      setAdminOpenFor(null);
       setTestLabelsOpen(false);
     }
   }, [session.viewAsOperator]);
 
   const openTestLabels = useCallback(() => {
     setTestLabelsOpen(true);
-    setAdminOpen(false);
+    setAdminOpenFor(null);
     setActivityOpen(false);
   }, []);
 
@@ -152,17 +169,15 @@ export default function App() {
 
   const toggleActivity = useCallback(() => {
     setActivityOpen((open) => {
-      if (!open) setAdminOpen(false);
+      if (!open) setAdminOpenFor(null);
       return !open;
     });
   }, []);
 
   const toggleAdmin = useCallback(() => {
-    setAdminOpen((open) => {
-      if (!open) setActivityOpen(false);
-      return !open;
-    });
-  }, []);
+    if (!adminOpen) setActivityOpen(false);
+    setAdminOpen(!adminOpen);
+  }, [adminOpen, setAdminOpen]);
 
   const profileClass = session.isAdmin ? 'app-profile-admin' : session.operator ? 'app-profile-operator' : '';
 
@@ -213,7 +228,11 @@ export default function App() {
       </main>
 
       {!session.operator && !adminOpen && (
-        <BadgeGate notice={gateNotice} onOpenAdmin={() => setAdminOpen(true)} />
+        <BadgeGate
+          notice={gateNotice}
+          onOpenAdmin={() => setAdminOpen(true)}
+          onRecovered={(operatorId) => setAdminOpenFor(operatorId)}
+        />
       )}
 
       {verification.recheckPrompt && (

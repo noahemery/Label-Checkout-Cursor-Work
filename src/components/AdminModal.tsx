@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useSettings } from '../config/SettingsContext';
 import {
@@ -7,6 +7,7 @@ import {
   type ScannerPort,
 } from '../capture/useCdcCapture';
 import { listen } from '@tauri-apps/api/event';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   minutesToSessionTimeout,
   SESSION_TIMEOUT_MAX_MINUTES,
@@ -24,9 +25,17 @@ import {
 } from '../data/backup';
 import { DB_MIGRATED_KEY, parseDbMigration, type DbMigrationRecord } from '../data/dataLocation';
 import { DROP_FOLDER_KEY, FolderSource } from '../data/dropFolder';
+import { clearRecoveryCode, issueRecoveryCode, loadRecoveryMap } from '../data/adminRecovery';
 import { downloadRoster, parseRosterFile, summarizeRosterImport } from '../data/roster';
 import { useSheetPage } from '../data/SheetPageContext';
+import { checkForUpdate, type UpdateCheck } from '../data/updateCheck';
 import { useSession } from '../session/SessionContext';
+import {
+  adminCountAfterRosterImport,
+  canOpenAdmin,
+  countAdmins,
+  wouldRemoveLastAdmin,
+} from '../domain/access';
 
 /**
  * Admin panel: batch add / CSV import, badge enrollment, and settings.
@@ -46,19 +55,30 @@ type Tab = 'batches' | 'operators' | 'settings';
 
 export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps) {
   const [tab, setTab] = useState<Tab>('batches');
-  const { unknownBadge } = useSession();
+  const { unknownBadge, isAdmin, operator, signInMethod } = useSession();
+  const { operators } = useAppData();
   const bodyRef = useRef<HTMLDivElement>(null);
+  const firstRun = operators.length === 0;
+  const allowed = canOpenAdmin({
+    enrolledCount: operators.length,
+    role: isAdmin ? 'admin' : operator ? 'operator' : null,
+  });
+  const recovering = signInMethod === 'recovery';
 
-  // If admin was opened to enroll an unknown badge, jump to that tab.
+  // Opened to enroll an unknown badge, or by an admin who got in with their
+  // recovery code and needs to replace their badge: jump to People.
   useEffect(() => {
-    if (open && unknownBadge) setTab('operators');
-  }, [open, unknownBadge]);
+    if (open && (unknownBadge || recovering)) setTab('operators');
+  }, [open, unknownBadge, recovering]);
 
   useEffect(() => {
     if (open) bodyRef.current?.scrollTo(0, 0);
   }, [open, tab]);
 
-  if (!open) return null;
+  if (!open || !allowed) return null;
+
+  // First run: the only job is enrolling the first admin.
+  const shownTab: Tab = firstRun ? 'operators' : tab;
 
   return (
     <div className="modal-backdrop modal-backdrop-admin" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -70,31 +90,33 @@ export function AdminModal({ open, onClose, onOpenTestLabels }: AdminModalProps)
               Close
             </button>
           </div>
-          <nav className="tabs tabs-admin" aria-label="Admin sections">
-            <button
-              className={tab === 'batches' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('batches')}
-            >
-              Batches
-            </button>
-            <button
-              className={tab === 'operators' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('operators')}
-            >
-              People
-            </button>
-            <button
-              className={tab === 'settings' ? 'tab tab-active' : 'tab'}
-              onClick={() => setTab('settings')}
-            >
-              Settings
-            </button>
-          </nav>
+          {!firstRun && (
+            <nav className="tabs tabs-admin" aria-label="Admin sections">
+              <button
+                className={tab === 'batches' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('batches')}
+              >
+                Batches
+              </button>
+              <button
+                className={tab === 'operators' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('operators')}
+              >
+                People
+              </button>
+              <button
+                className={tab === 'settings' ? 'tab tab-active' : 'tab'}
+                onClick={() => setTab('settings')}
+              >
+                Settings
+              </button>
+            </nav>
+          )}
         </div>
         <div className="modal-body modal-body-admin" ref={bodyRef}>
-          {tab === 'batches' && <BatchesTab onOpenTestLabels={onOpenTestLabels} />}
-          {tab === 'operators' && <PeopleTab />}
-          {tab === 'settings' && <SettingsTab />}
+          {shownTab === 'batches' && <BatchesTab onOpenTestLabels={onOpenTestLabels} />}
+          {shownTab === 'operators' && <PeopleTab />}
+          {shownTab === 'settings' && <SettingsTab />}
         </div>
       </div>
     </div>
@@ -339,7 +361,16 @@ function BatchesTab({ onOpenTestLabels }: { onOpenTestLabels?: () => void }) {
 
 function PeopleTab() {
   const { store, operators, refreshOperators, logAudit } = useAppData();
-  const { operator, unknownBadge, clearUnknownBadge } = useSession();
+  const { operator, unknownBadge, clearUnknownBadge, signInMethod } = useSession();
+  const [reveal, setReveal] = useState<{ name: string; code: string } | null>(null);
+  // First run: enrolling the first admin ends the bootstrap, and refreshing the
+  // roster would close Admin before their recovery code is written down.
+  const refreshAfterRevealRef = useRef(false);
+  const [codeHolders, setCodeHolders] = useState<Set<string>>(new Set());
+  const [replacing, setReplacing] = useState<{ id: string; name: string; old: string } | null>(
+    null,
+  );
+  const [newBadge, setNewBadge] = useState('');
   const [name, setName] = useState('');
   const [badgeId, setBadgeId] = useState(unknownBadge ?? '');
   const [enrollRole, setEnrollRole] = useState<'admin' | 'operator'>('operator');
@@ -362,6 +393,13 @@ function PeopleTab() {
     setMessage(null);
     try {
       const incoming = parseRosterFile(await file.text());
+      if (adminCountAfterRosterImport(operators, incoming) === 0) {
+        setMessage(
+          'That roster would leave this station with no admin, so nothing was imported. ' +
+            'Make sure at least one admin in the file (or already here) stays an admin.',
+        );
+        return;
+      }
       const result = await store.upsertOperators(incoming);
       await refreshOperators();
       await logAudit({
@@ -388,31 +426,110 @@ function PeopleTab() {
   const admins = operators.filter((op) => (op.role ?? 'operator') === 'admin');
   const floorOps = operators.filter((op) => (op.role ?? 'operator') === 'operator');
 
+  // With nobody enrolled the first person must be an admin, or nobody could
+  // ever open Admin again to enroll the rest.
+  const firstRun = operators.length === 0;
+  const roleToEnroll = firstRun ? 'admin' : enrollRole;
+
+  const reloadCodeHolders = useCallback(async () => {
+    const map = await loadRecoveryMap(store);
+    setCodeHolders(new Set(Object.keys(map)));
+  }, [store]);
+
+  useEffect(() => {
+    void loadRecoveryMap(store).then((map) => setCodeHolders(new Set(Object.keys(map))));
+  }, [store]);
+
+  // Closing Admin without pressing "I wrote it down" must still end the bootstrap.
+  useEffect(
+    () => () => {
+      if (refreshAfterRevealRef.current) void refreshOperators();
+    },
+    [refreshOperators],
+  );
+
+  /** Issue a fresh code for this admin and show it once. */
+  const giveRecoveryCode = async (id: string, who: string, why: string) => {
+    const code = await issueRecoveryCode(store, id);
+    await logAudit({
+      type: 'admin_recovery',
+      operatorId: operator?.id ?? null,
+      operatorName: operator?.name ?? null,
+      batchNumber: null,
+      detail: `Recovery code issued for ${who} (${why}); any earlier code for them no longer works`,
+    });
+    setReveal({ name: who, code });
+    await reloadCodeHolders();
+  };
+
+  const acknowledgeReveal = async () => {
+    setReveal(null);
+    if (refreshAfterRevealRef.current) {
+      refreshAfterRevealRef.current = false;
+      await refreshOperators();
+    }
+  };
+
   const enroll = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !badgeId.trim()) return;
     try {
-      const op = await store.enrollOperator(badgeId, name, enrollRole);
-      await refreshOperators();
+      const op = await store.enrollOperator(badgeId, name, roleToEnroll);
       await logAudit({
         type: 'enroll',
         operatorId: operator?.id ?? null,
         operatorName: operator?.name ?? null,
         batchNumber: null,
-        detail: `Enrolled ${op.name} as ${enrollRole}`,
+        detail: firstRun
+          ? `Enrolled ${op.name} as the first admin (station had nobody enrolled)`
+          : `Enrolled ${op.name} as ${roleToEnroll}`,
       });
+      if (roleToEnroll === 'admin') {
+        await giveRecoveryCode(op.id, op.name, 'enrolled as admin');
+      }
+      if (firstRun) refreshAfterRevealRef.current = true;
+      else await refreshOperators();
       setName('');
       setBadgeId('');
       clearUnknownBadge();
-      setMessage(`Enrolled ${op.name} as ${enrollRole}. They can badge in now.`);
+      setMessage(`Enrolled ${op.name} as ${roleToEnroll}. They can badge in now.`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Enrollment failed.');
+    }
+  };
+
+  const startReplace = (id: string, who: string, old: string) => {
+    setReplacing({ id, name: who, old });
+    setNewBadge('');
+    setMessage(null);
+  };
+
+  const replaceBadge = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!replacing || !newBadge.trim()) return;
+    try {
+      const updated = await store.updateOperatorBadge(replacing.id, newBadge);
+      await refreshOperators();
+      await logAudit({
+        type: 'badge_replaced',
+        operatorId: operator?.id ?? null,
+        operatorName: operator?.name ?? null,
+        batchNumber: null,
+        detail: `${replacing.name} moved from badge ${replacing.old} to badge ${updated.badgeIdNorm}; the old badge no longer signs in`,
+      });
+      setMessage(`${replacing.name} now badges in with ${updated.badgeIdNorm}.`);
+      setReplacing(null);
+      setNewBadge('');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Could not replace the badge.');
     }
   };
 
   const remove = async () => {
     if (!pendingRemove) return;
     await store.removeOperator(pendingRemove.id);
+    await clearRecoveryCode(store, pendingRemove.id);
+    await reloadCodeHolders();
     await refreshOperators();
     await logAudit({
       type: 'operator_removed',
@@ -425,10 +542,24 @@ function PeopleTab() {
     setMessage(`Removed ${pendingRemove.name}.`);
   };
 
+  const lastAdminMessage = (who: string) =>
+    `${who} is the only admin. Make someone else an admin first, so this station always has ` +
+    'an admin who can badge in.';
+
   const toggleRole = async (userId: string, name: string, current: 'admin' | 'operator') => {
     const next = current === 'admin' ? 'operator' : 'admin';
+    if (next === 'operator' && wouldRemoveLastAdmin(operators, userId)) {
+      setMessage(lastAdminMessage(name));
+      return;
+    }
     try {
       await store.updateUserRole(userId, next);
+      if (next === 'admin') {
+        await giveRecoveryCode(userId, name, 'made an admin');
+      } else {
+        await clearRecoveryCode(store, userId);
+        await reloadCodeHolders();
+      }
       await refreshOperators();
       setMessage(`${name} is now ${next === 'admin' ? 'an admin' : 'an operator'}.`);
     } catch (err) {
@@ -450,6 +581,29 @@ function PeopleTab() {
             <span className={`role-pill role-pill-${roleLabel}`}>{roleLabel}</span>
             <span className="admin-list-main">{op.name}</span>
             <span className="admin-list-dim">badge {op.badgeIdNorm}</span>
+            {roleLabel === 'admin' && (
+              <span className={`admin-list-dim${codeHolders.has(op.id) ? '' : ' admin-hint-bad'}`}>
+                {codeHolders.has(op.id) ? 'recovery code set' : 'no recovery code'}
+              </span>
+            )}
+            {roleLabel === 'admin' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={!!pendingRemove || !!reveal}
+                onClick={() => void giveRecoveryCode(op.id, op.name, 'new code requested')}
+              >
+                New recovery code
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={!!pendingRemove}
+              onClick={() => startReplace(op.id, op.name, op.badgeIdNorm)}
+            >
+              Replace badge…
+            </button>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -462,7 +616,13 @@ function PeopleTab() {
               type="button"
               className="btn btn-ghost btn-sm admin-remove-btn"
               disabled={!!pendingRemove}
-              onClick={() => setPendingRemove({ id: op.id, name: op.name })}
+              onClick={() => {
+                if (wouldRemoveLastAdmin(operators, op.id)) {
+                  setMessage(lastAdminMessage(op.name));
+                  return;
+                }
+                setPendingRemove({ id: op.id, name: op.name });
+              }}
             >
               Remove…
             </button>
@@ -472,14 +632,81 @@ function PeopleTab() {
     </div>
   );
 
+  const revealPanel = reveal && (
+    <div className="recovery-code-reveal" role="alert">
+      <strong>Recovery code for {reveal.name}</strong>
+      <span className="recovery-code-value">{reveal.code}</span>
+      <span className="admin-hint">
+        Write this down and keep it somewhere safe, away from the station. It is shown only now.
+        If {reveal.name} loses their badge, they choose &ldquo;Admin lost their badge?&rdquo; on
+        the sign-in screen and type this code. It works once.
+      </span>
+      <div className="admin-roster-actions">
+        <button type="button" className="btn btn-primary" onClick={() => void acknowledgeReveal()}>
+          I wrote it down
+        </button>
+      </div>
+    </div>
+  );
+
+  if (firstRun && reveal) {
+    return (
+      <div className="admin-section">
+        <h3>First admin enrolled</h3>
+        {revealPanel}
+        <p className="admin-hint">
+          After this, Admin closes. Tap your badge on the sign-in screen to get back in.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="admin-section">
-      <h3>Enroll a badge</h3>
-      <p className="admin-hint">
-        Click into the badge field, then tap the badge on the reader. Choose whether this person
-        gets the <strong>admin</strong> profile (full tools) or <strong>operator</strong> profile
-        (checkout only).
-      </p>
+      {signInMethod === 'recovery' && (
+        <p className="admin-hint admin-hint-bad" role="status">
+          You signed in with your recovery code, and it is now used up. Use{' '}
+          <strong>Replace badge…</strong> on your name to move to your new badge, then{' '}
+          <strong>New recovery code</strong> to get a code for next time.
+        </p>
+      )}
+      {revealPanel}
+      {replacing && (
+        <form className="admin-form" onSubmit={(e) => void replaceBadge(e)}>
+          <label>
+            New badge for {replacing.name} (currently {replacing.old})
+            <input
+              value={newBadge}
+              onChange={(e) => setNewBadge(e.target.value)}
+              placeholder="click here, then scan the new badge"
+              autoFocus
+              required
+            />
+          </label>
+          <div className="admin-roster-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => setReplacing(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Save new badge
+            </button>
+          </div>
+        </form>
+      )}
+      <h3>{firstRun ? 'Enroll the first admin' : 'Enroll a badge'}</h3>
+      {firstRun ? (
+        <p className="admin-hint">
+          Nobody is enrolled on this station yet. Click into the badge field, then tap your badge
+          on the reader. You will be the first <strong>admin</strong>; after this, Admin only
+          opens for an admin who badges in, and only an admin can enroll anyone else.
+        </p>
+      ) : (
+        <p className="admin-hint">
+          Click into the badge field, then tap the badge on the reader. Choose whether this person
+          gets the <strong>admin</strong> profile (full tools) or <strong>operator</strong> profile
+          (checkout only).
+        </p>
+      )}
       <form className="admin-form" onSubmit={(e) => void enroll(e)}>
         <label>
           Name *
@@ -494,27 +721,29 @@ function PeopleTab() {
             required
           />
         </label>
-        <fieldset className="admin-role-pick">
-          <legend>Profile at badge-in</legend>
-          <label className="admin-check">
-            <input
-              type="radio"
-              name="enrollRole"
-              checked={enrollRole === 'operator'}
-              onChange={() => setEnrollRole('operator')}
-            />
-            Operator — minimal checkout screen
-          </label>
-          <label className="admin-check">
-            <input
-              type="radio"
-              name="enrollRole"
-              checked={enrollRole === 'admin'}
-              onChange={() => setEnrollRole('admin')}
-            />
-            Admin — full tools + data
-          </label>
-        </fieldset>
+        {!firstRun && (
+          <fieldset className="admin-role-pick">
+            <legend>Profile at badge-in</legend>
+            <label className="admin-check">
+              <input
+                type="radio"
+                name="enrollRole"
+                checked={enrollRole === 'operator'}
+                onChange={() => setEnrollRole('operator')}
+              />
+              Operator — minimal checkout screen
+            </label>
+            <label className="admin-check">
+              <input
+                type="radio"
+                name="enrollRole"
+                checked={enrollRole === 'admin'}
+                onChange={() => setEnrollRole('admin')}
+              />
+              Admin — full tools + data
+            </label>
+          </fieldset>
+        )}
         <button className="btn btn-primary" type="submit">
           Enroll
         </button>
@@ -573,6 +802,12 @@ function PeopleTab() {
 
       <h3>Admins ({admins.length})</h3>
       <p className="admin-hint">Badge in opens the admin profile with CSV upload, activity, and settings.</p>
+      {countAdmins(operators) === 1 && (
+        <p className="admin-hint admin-hint-bad" role="status">
+          Only one admin is enrolled. If that badge is lost, nobody can open Admin. Enroll a
+          second admin.
+        </p>
+      )}
       {renderList(admins, 'No admins enrolled yet.', 'admin')}
 
       <h3>Operators ({floorOps.length})</h3>
@@ -603,6 +838,20 @@ function SettingsTab() {
   const [cdcLiveStatus, setCdcLiveStatus] = useState<string | null>(null);
   const [portsBusy, setPortsBusy] = useState(false);
   const [dbMigration, setDbMigration] = useState<DbMigrationRecord | null>(null);
+
+  const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
+  const runUpdateCheck = () => {
+    setUpdateBusy(true);
+    void checkForUpdate()
+      .then(setUpdate)
+      .finally(() => setUpdateBusy(false));
+  };
+
+  useEffect(() => {
+    void checkForUpdate().then(setUpdate);
+  }, []);
 
   useEffect(() => {
     void store.getSetting(DB_MIGRATED_KEY).then((v) => setDbMigration(parseDbMigration(v)));
@@ -644,8 +893,8 @@ function SettingsTab() {
    * otherwise — the station would just never find an export and nobody would
    * know whether that meant "none today" or "wrong folder".
    */
-  const saveDropFolder = async () => {
-    const trimmed = dropFolder.trim();
+  const saveDropFolder = async (path: string = dropFolder) => {
+    const trimmed = path.trim();
     setDropSaving(true);
     try {
       await store.setSetting(DROP_FOLDER_KEY, trimmed);
@@ -667,6 +916,40 @@ function SettingsTab() {
     } finally {
       setDropSaving(false);
     }
+  };
+
+  /**
+   * Native folder picker. It returns a path into the text box and nothing
+   * else — reading the folder still goes through the drop_folder commands. If
+   * the kiosk blocks the dialog, typing or pasting the path still works.
+   */
+  const browseFolder = async (current: string): Promise<string | null> => {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        defaultPath: current.trim() || undefined,
+      });
+      return typeof picked === 'string' ? picked : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const browseDropFolder = async () => {
+    const picked = await browseFolder(dropFolder);
+    if (!picked) return;
+    setDropFolder(picked);
+    await saveDropFolder(picked);
+  };
+
+  const browseBackupFolder = async () => {
+    const picked = await browseFolder(backupFolder);
+    if (!picked) return;
+    setBackupFolder(picked);
+    await store.setSetting(BACKUP_FOLDER_KEY, picked);
+    setBackupSaved(true);
+    window.setTimeout(() => setBackupSaved(false), 2000);
   };
 
   const saveBackupFolder = async () => {
@@ -696,6 +979,37 @@ function SettingsTab() {
 
   return (
     <div className="admin-section">
+      <h3>Version</h3>
+      {update?.kind === 'available' ? (
+        <p className="admin-hint admin-hint-bad" role="status">
+          This station runs <strong>{update.installed}</strong>. Version{' '}
+          <strong>{update.latest}</strong> is available
+          {update.publishedAt ? ` (released ${new Date(update.publishedAt).toLocaleDateString()})` : ''}.
+          Ask IT to install it — the app does not update itself. Release page:{' '}
+          <code>{update.url}</code>
+        </p>
+      ) : (
+        <p className="admin-hint" role="status">
+          {update === null
+            ? 'Checking for a newer version…'
+            : update.kind === 'browser'
+              ? 'Running in a browser — version checks only work in the desktop app.'
+              : update.kind === 'current'
+                ? `This station runs ${update.installed}, the latest published release.`
+                : `This station runs ${update.installed ?? 'an unknown version'}. Could not check for updates — ${update.reason}`}
+        </p>
+      )}
+      <div className="admin-roster-actions">
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={updateBusy || update?.kind === 'browser'}
+          onClick={runUpdateCheck}
+        >
+          {updateBusy ? 'Checking…' : 'Check for updates'}
+        </button>
+      </div>
+
       <h3>This station</h3>
       <p className="admin-hint">
         {storeKind === 'sqlite' ? (
@@ -752,6 +1066,14 @@ function SettingsTab() {
             type="button"
             className="btn btn-ghost"
             disabled={backupBusy || storeKind !== 'sqlite'}
+            onClick={() => void browseBackupFolder()}
+          >
+            Browse…
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={backupBusy || storeKind !== 'sqlite'}
             onClick={() => void saveBackupFolder()}
           >
             {backupSaved ? 'Saved' : 'Save folder'}
@@ -779,9 +1101,9 @@ function SettingsTab() {
 
       <h3>D365 export folder</h3>
       <p className="admin-hint">
-        Local inbox on this station. The PC that runs D365 copies finished CSVs here.
-        The station checks it every 30 seconds and imports a finished file on its own.
-        Choosing a file in the D365 panel still asks for a preview first.
+        The folder D365 exports land in — usually the SharePoint library that OneDrive syncs
+        onto this station. The station checks it every 30 seconds and imports a finished file on
+        its own. Choosing a file in the D365 panel still asks for a preview first.
       </p>
       <div className="admin-form">
         <label>
@@ -789,16 +1111,27 @@ function SettingsTab() {
           <input
             value={dropFolder}
             onChange={(e) => setDropFolder(e.target.value)}
-            placeholder="C:\LabelVerification\Inbox"
+            placeholder="C:\Users\<station account>\Alltech, Inc\<Library>\D365 Exports"
             spellCheck={false}
             disabled={storeKind !== 'sqlite'}
           />
           <span className="admin-hint">
-            Leave empty to turn this off and import by hand. Point this at the local
-            inbox, not at a OneDrive folder — a file that has not downloaded cannot be read.
+            Leave empty to turn this off and import by hand. Use <strong>Browse…</strong> or
+            paste the full path as the station&rsquo;s Windows account sees it — not a mapped
+            drive letter. For a synced SharePoint or OneDrive folder, right-click it in File
+            Explorer and choose <strong>Always keep on this device</strong>; a file that has not
+            downloaded cannot be read, and the station will say so.
           </span>
         </label>
         <div className="admin-roster-actions">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={dropSaving || storeKind !== 'sqlite'}
+            onClick={() => void browseDropFolder()}
+          >
+            Browse…
+          </button>
           <button
             type="button"
             className="btn btn-ghost"
@@ -994,6 +1327,24 @@ function SettingsTab() {
             On: already-checked-out labels ask for the parent QR, then Check back in
             returns every run in that order to waiting. Off: only the scanned label
             (the original behaviour).
+          </span>
+        </label>
+      </div>
+
+      <h3>Window</h3>
+      <div className="admin-form">
+        <label className="admin-check">
+          <input
+            type="checkbox"
+            checked={settings.startFullscreen}
+            disabled={storeKind !== 'sqlite'}
+            onChange={(e) => updateSettings({ startFullscreen: e.target.checked })}
+          />
+          Start full-screen
+          <span className="admin-hint">
+            Opens the station full-screen with no title bar, and switches now. Press{' '}
+            <strong>F11</strong> at any time to go in or out of full-screen. Off by default —
+            turn it on once it has been tried on this station.
           </span>
         </label>
       </div>
