@@ -87,6 +87,10 @@ export type AuditType =
   | 'sign_out'
   | 'enroll'
   | 'operator_removed'
+  /** A recovery code was issued, used, or entered wrong — the only non-badge route into Admin. */
+  | 'admin_recovery'
+  /** A person was moved to a new badge; their id (and audit history) is unchanged. */
+  | 'badge_replaced'
   | 'batch_add'
   | 'batch_delete'
   | 'csv_import'
