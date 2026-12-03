@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-sql": "^2.4.1",
     "idb": "^8.0.3",
     "papaparse": "^5.5.3",
