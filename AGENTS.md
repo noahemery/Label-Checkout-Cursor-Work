@@ -467,7 +467,15 @@ re-import can replace the log.
   at runtime under Admin → Settings: `badgePattern` (default `^\d{5,14}$` — 5-digit Alltech prox
   badges), `burstGapMs` (40), `commitPauseMs` (250), `autoAdvanceMs` (2500, now inert),
   `scannerTransport` (`hid` or `cdc`), `cdcPort`, `cdcBaud` (9600),
-  `reopenWholeFamily` (default on — parent scan then the whole order returns to waiting).
+  `reopenWholeFamily` (default on — parent scan then the whole order returns to waiting),
+ `startFullscreen` (default off — see below).
+- **Full-screen is the app's job, not the webview's.** WebView2 ignores F11, so
+ [useFullscreenWindow.ts](src/window/useFullscreenWindow.ts) handles it and calls
+ `setFullscreen`. Admin → Settings → **Start full-screen** applies it on launch. Off at launch
+ leaves the window alone rather than forcing it out of full-screen, and `tauri.conf.json` keeps
+ `"maximized": true, "fullscreen": false`, so nothing changes on a kiosk until someone turns it
+ on there. The taskbar, Start button and Ctrl+Alt+Del options belong to the kiosk's Assigned
+ Access configuration, not the app.
 - Operator-facing copy names the thing to do and the batch it applies to (`This order expects
   BO636845-02 (label 2 of 3). Scan that label, not a different run.`). Rejections are deliberate
   teaching moments in this flow, so keep them specific rather than generic.

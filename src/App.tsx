@@ -20,9 +20,11 @@ import type { BatchFamilyGroup } from './domain/batchFamily';
 import { findBatchByValue, looksLikeDate, looksLikeGtin, matchesProductCode } from './domain/resolve';
 import { useSession } from './session/SessionContext';
 import { useVerification } from './verification/useVerification';
+import { useFullscreenWindow } from './window/useFullscreenWindow';
 
 export default function App() {
   const { settings } = useSettings();
+  useFullscreenWindow(settings.startFullscreen);
   const { activePage, pageBatches } = useSheetPage();
   const session = useSession();
   const verification = useVerification(session.operator, pageBatches, {
