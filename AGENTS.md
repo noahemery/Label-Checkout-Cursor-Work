@@ -353,6 +353,12 @@ scope. Narrow commands are less machinery and a smaller hole. Anything that take
 folder and name **separately** and rejects a separator, `..`, or `:`, so the frontend cannot
 ask for a path outside the configured folder. Keep new commands to that shape.
 
+The one plugin with any file-system reach is `tauri-plugin-dialog`, granted only `dialog:allow-open`
+for the **Browse…** buttons beside the D365 export folder and the backup folder. It opens the
+native folder picker and hands a path string back to the text box — nothing is read through it,
+and the frontend still has no `fs` access. If a kiosk policy blocks the dialog, typing or
+pasting the path works as before.
+
 ### Label scanner CDC
 
 HID keyboard mode types one character at a time. The printed-roll QR is long enough that

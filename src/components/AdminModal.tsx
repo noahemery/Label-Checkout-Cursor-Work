@@ -7,6 +7,7 @@ import {
   type ScannerPort,
 } from '../capture/useCdcCapture';
 import { listen } from '@tauri-apps/api/event';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   minutesToSessionTimeout,
   SESSION_TIMEOUT_MAX_MINUTES,
@@ -644,8 +645,8 @@ function SettingsTab() {
    * otherwise — the station would just never find an export and nobody would
    * know whether that meant "none today" or "wrong folder".
    */
-  const saveDropFolder = async () => {
-    const trimmed = dropFolder.trim();
+  const saveDropFolder = async (path: string = dropFolder) => {
+    const trimmed = path.trim();
     setDropSaving(true);
     try {
       await store.setSetting(DROP_FOLDER_KEY, trimmed);
@@ -667,6 +668,40 @@ function SettingsTab() {
     } finally {
       setDropSaving(false);
     }
+  };
+
+  /**
+   * Native folder picker. It returns a path into the text box and nothing
+   * else — reading the folder still goes through the drop_folder commands. If
+   * the kiosk blocks the dialog, typing or pasting the path still works.
+   */
+  const browseFolder = async (current: string): Promise<string | null> => {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        defaultPath: current.trim() || undefined,
+      });
+      return typeof picked === 'string' ? picked : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const browseDropFolder = async () => {
+    const picked = await browseFolder(dropFolder);
+    if (!picked) return;
+    setDropFolder(picked);
+    await saveDropFolder(picked);
+  };
+
+  const browseBackupFolder = async () => {
+    const picked = await browseFolder(backupFolder);
+    if (!picked) return;
+    setBackupFolder(picked);
+    await store.setSetting(BACKUP_FOLDER_KEY, picked);
+    setBackupSaved(true);
+    window.setTimeout(() => setBackupSaved(false), 2000);
   };
 
   const saveBackupFolder = async () => {
@@ -752,6 +787,14 @@ function SettingsTab() {
             type="button"
             className="btn btn-ghost"
             disabled={backupBusy || storeKind !== 'sqlite'}
+            onClick={() => void browseBackupFolder()}
+          >
+            Browse…
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={backupBusy || storeKind !== 'sqlite'}
             onClick={() => void saveBackupFolder()}
           >
             {backupSaved ? 'Saved' : 'Save folder'}
@@ -779,9 +822,9 @@ function SettingsTab() {
 
       <h3>D365 export folder</h3>
       <p className="admin-hint">
-        Local inbox on this station. The PC that runs D365 copies finished CSVs here.
-        The station checks it every 30 seconds and imports a finished file on its own.
-        Choosing a file in the D365 panel still asks for a preview first.
+        The folder D365 exports land in — usually the SharePoint library that OneDrive syncs
+        onto this station. The station checks it every 30 seconds and imports a finished file on
+        its own. Choosing a file in the D365 panel still asks for a preview first.
       </p>
       <div className="admin-form">
         <label>
@@ -789,16 +832,27 @@ function SettingsTab() {
           <input
             value={dropFolder}
             onChange={(e) => setDropFolder(e.target.value)}
-            placeholder="C:\LabelVerification\Inbox"
+            placeholder="C:\Users\<station account>\Alltech, Inc\<Library>\D365 Exports"
             spellCheck={false}
             disabled={storeKind !== 'sqlite'}
           />
           <span className="admin-hint">
-            Leave empty to turn this off and import by hand. Point this at the local
-            inbox, not at a OneDrive folder — a file that has not downloaded cannot be read.
+            Leave empty to turn this off and import by hand. Use <strong>Browse…</strong> or
+            paste the full path as the station&rsquo;s Windows account sees it — not a mapped
+            drive letter. For a synced SharePoint or OneDrive folder, right-click it in File
+            Explorer and choose <strong>Always keep on this device</strong>; a file that has not
+            downloaded cannot be read, and the station will say so.
           </span>
         </label>
         <div className="admin-roster-actions">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={dropSaving || storeKind !== 'sqlite'}
+            onClick={() => void browseDropFolder()}
+          >
+            Browse…
+          </button>
           <button
             type="button"
             className="btn btn-ghost"

@@ -9,6 +9,10 @@ pub fn run() {
     // account; the TypeScript side asks shared_data_dir for the absolute path,
     // opens it, and owns the schema.
     .plugin(tauri_plugin_sql::Builder::default().build())
+    // Folder picker for Admin → Settings. It only hands a path string back to
+    // the text box; nothing is read through it, and every read still goes
+    // through the narrow drop_folder commands below.
+    .plugin(tauri_plugin_dialog::init())
     .manage(scanner::ScannerState::default())
     // The only filesystem access the frontend has: read D365 exports out of
     // the shared drop folder. See drop_folder.rs for why this is not the fs
