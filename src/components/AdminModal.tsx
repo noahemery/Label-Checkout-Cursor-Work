@@ -26,6 +26,7 @@ import { DB_MIGRATED_KEY, parseDbMigration, type DbMigrationRecord } from '../da
 import { DROP_FOLDER_KEY, FolderSource } from '../data/dropFolder';
 import { downloadRoster, parseRosterFile, summarizeRosterImport } from '../data/roster';
 import { useSheetPage } from '../data/SheetPageContext';
+import { checkForUpdate, type UpdateCheck } from '../data/updateCheck';
 import { useSession } from '../session/SessionContext';
 
 /**
@@ -604,6 +605,20 @@ function SettingsTab() {
   const [portsBusy, setPortsBusy] = useState(false);
   const [dbMigration, setDbMigration] = useState<DbMigrationRecord | null>(null);
 
+  const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
+  const runUpdateCheck = () => {
+    setUpdateBusy(true);
+    void checkForUpdate()
+      .then(setUpdate)
+      .finally(() => setUpdateBusy(false));
+  };
+
+  useEffect(() => {
+    void checkForUpdate().then(setUpdate);
+  }, []);
+
   useEffect(() => {
     void store.getSetting(DB_MIGRATED_KEY).then((v) => setDbMigration(parseDbMigration(v)));
     void store.getSetting(BACKUP_FOLDER_KEY).then((v) => setBackupFolder(v ?? ''));
@@ -696,6 +711,37 @@ function SettingsTab() {
 
   return (
     <div className="admin-section">
+      <h3>Version</h3>
+      {update?.kind === 'available' ? (
+        <p className="admin-hint admin-hint-bad" role="status">
+          This station runs <strong>{update.installed}</strong>. Version{' '}
+          <strong>{update.latest}</strong> is available
+          {update.publishedAt ? ` (released ${new Date(update.publishedAt).toLocaleDateString()})` : ''}.
+          Ask IT to install it — the app does not update itself. Release page:{' '}
+          <code>{update.url}</code>
+        </p>
+      ) : (
+        <p className="admin-hint" role="status">
+          {update === null
+            ? 'Checking for a newer version…'
+            : update.kind === 'browser'
+              ? 'Running in a browser — version checks only work in the desktop app.'
+              : update.kind === 'current'
+                ? `This station runs ${update.installed}, the latest published release.`
+                : `This station runs ${update.installed ?? 'an unknown version'}. Could not check for updates — ${update.reason}`}
+        </p>
+      )}
+      <div className="admin-roster-actions">
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={updateBusy || update?.kind === 'browser'}
+          onClick={runUpdateCheck}
+        >
+          {updateBusy ? 'Checking…' : 'Check for updates'}
+        </button>
+      </div>
+
       <h3>This station</h3>
       <p className="admin-hint">
         {storeKind === 'sqlite' ? (

@@ -69,6 +69,11 @@ All four must pass locally before you push, and CI runs the same four on every p
   merge commit: `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.
   [release.yml](.github/workflows/release.yml) refuses a tag that does not equal the version,
   and builds the NSIS installer into a **draft** GitHub Release for a person to publish.
+- **Publish the release once IT has deployed it.** Admin → Settings → Version
+ ([updateCheck.ts](src/data/updateCheck.ts)) reads `releases/latest`, which ignores drafts, and
+ says "Version X is available — ask IT to install it" when a station is behind. It installs
+ nothing: the installer is per-machine and the kiosk goes through IT. A release left as a draft
+ never shows up there.
 - The long-lived `work` branch is retired once PR #1 merges. Do not recreate it.
 - **The GitHub repo is public.** `Test_Data/` (real D365 exports and FMLB forms), `LVS Vault/`
   (internal notes) and `Hardware/` (vendor manuals) are in `.gitignore` and stay out of git.
