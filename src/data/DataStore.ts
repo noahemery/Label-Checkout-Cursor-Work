@@ -83,6 +83,11 @@ export interface DataStore {
   getOperatorByBadge(badgeId: string): Promise<Operator | undefined>;
   enrollOperator(badgeId: string, name: string, role?: UserRole): Promise<Operator>;
   updateUserRole(operatorId: string, role: UserRole): Promise<Operator>;
+  /**
+   * Move a person to a new badge. Keeps their `id`, so every audit row already
+   * written for them stays attached. Rejects a badge enrolled to someone else.
+   */
+  updateOperatorBadge(operatorId: string, badgeId: string): Promise<Operator>;
   removeOperator(operatorId: string): Promise<void>;
   /**
    * Apply a roster from another station. Matches on `badgeIdNorm` — the badge
